@@ -1,0 +1,11 @@
+2026-12-14 16:33:17,963 INFO    comtypes.client._code_cache | Imported existing <module 'comtypes.gen' from 'C:\\Users\\nik0228\\AppData\\Local\\Programs\\Python\\Python312\\Lib\\site-packages\\comtypes\\gen\\__init__.py'>
+2026-12-14 16:33:17,963 INFO    comtypes.client._code_cache | Using writeable comtypes cache directory: 'C:\Users\nik0228\AppData\Local\Programs\Python\Python312\Lib\site-packages\comtypes\gen'
+2026-12-14 16:40:10,472 INFO    comtypes.client._code_cache | Imported existing <module 'comtypes.gen' from 'C:\\Users\\nik0228\\AppData\\Local\\Programs\\Python\\Python312\\Lib\\site-packages\\comtypes\\gen\\__init__.py'>
+2026-12-14 16:40:10,472 INFO    comtypes.client._code_cache | Using writeable comtypes cache directory: 'C:\Users\nik0228\AppData\Local\Programs\Python\Python312\Lib\site-packages\comtypes\gen'
+2026-12-14 16:44:21,648 INFO    main | Startup: No previous session.
+2026-12-14 16:44:21,802 INFO    main | Self-test mode: the window closes itself in 4 seconds
+2026-12-14 16:53:35,550 INFO    main | Startup: No previous session.
+2026-12-15 01:56:15,914 INFO    main | GUI demo mode: no target application is touched
+2026-12-15 01:56:18,563 INFO    main | Demo self-test: the window closes itself in 3 seconds
+2026-12-15 03:16:12,313 INFO    main | GUI demo mode: no target application is touched
+2026-12-15 03:16:12,359 INFO    main | Demo self-test: the window closes itself in 3 seconds
