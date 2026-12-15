@@ -1,15 +1,13 @@
 """Checkpoint C: durability, duplicate guard, recovery and receipt scoping."""
 from __future__ import annotations
 
-import pytest
 
 from devoperator.adapters import scoping
 from devoperator.adapters.scoping import Node
 from devoperator.adapters.base import CaptureResult
-from devoperator.engine import OperatorEngine
 from devoperator.statemachine import State
 from devoperator.storage import (ABANDONED, PREPARED, SENT_UNCONFIRMED, VERIFIED,
-                                 Storage, sha256_text)
+                                 sha256_text)
 from devoperator.winput import Rect
 
 

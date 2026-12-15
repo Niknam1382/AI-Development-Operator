@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import os
 import time
-from typing import Optional, Tuple
+from typing import Optional
 
 from PIL import Image, ImageChops, ImageGrab
 

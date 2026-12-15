@@ -89,7 +89,8 @@ class FakePage:
                  new_runtime: str = "msg-new", shift: int = 0,
                  code_result: bool = False, role_markers: bool = True,
                  sticky_new_copy: bool = False, capacity: bool = False,
-                 allowance: bool = False, invoke_copy: bool = True):
+                 allowance: bool = False, invoke_copy: bool = True,
+                 new_text: str = "", new_copy_text: str = ""):
         self.reveal = reveal
         self.old_copy = old_copy
         self.user_copy = user_copy
@@ -104,6 +105,8 @@ class FakePage:
         self.capacity = capacity
         self.allowance_markers = allowance
         self.invoke_copy = invoke_copy
+        self.new_text = new_text or NEW_TEXT
+        self.new_copy_text = new_copy_text or self.new_text
         self.base = {
             "old": Rect(320, 170, 1100, 270),
             "new": Rect(320, 300, 1100, 420),
@@ -250,9 +253,9 @@ class FakePage:
         elif self.reveal and self.hovered == "new":
             new_copies = 2 if self.ambiguous else 1
         self._message(conv, "new", role="assistant", runtime=self.new_runtime,
-                      name="Assistant message", text=NEW_TEXT, code=True,
+                      name="Assistant message", text=self.new_text, code=True,
                       copy_controls=new_copies,
-                      copy_text=CODE_TEXT if self.code_result else NEW_TEXT,
+                      copy_text=CODE_TEXT if self.code_result else self.new_copy_text,
                       copy_prefix="copy-new")
         self._message(conv, "user", role="user", runtime="msg-user",
                       name="You said", text=USER_TEXT,
@@ -602,3 +605,95 @@ def test_engine_stops_for_human_intervention_on_ambiguous_copy(tmp_path, monkeyp
     assert engine.sm.state is State.HUMAN_INTERVENTION
     assert engine.chatgpt.sent == []
     assert "could not be captured" in engine.get_status()["last_error"]
+
+
+# ------------------------------------- v1.1.2 capture completeness checks
+MIXED_TEXT = ("گزارش نهایی: همه تست‌ها موفق بودند. Final report: all tests passed.\n"
+              "```python\nprint('ok')\n```")
+
+
+@ADAPTERS
+def test_complete_response_is_accepted_by_the_completeness_check(tmp_path, monkeypatch, cls):
+    page = FakePage()
+    install(page, monkeypatch)
+    adapter = make_adapter(tmp_path, cls)
+
+    result = adapter.capture_latest_response("")
+
+    assert result.ok, result.rejection_reason()
+    assert result.completeness == "proven"
+    assert result.text == NEW_TEXT
+
+
+@ADAPTERS
+@pytest.mark.parametrize("fragment", [
+    NEW_TEXT[:40],                          # first part only
+    NEW_TEXT[40:],                          # last part only
+    NEW_TEXT.replace("print('hello')", "print('hel"),  # truncated last line
+])
+def test_a_fragment_of_the_response_is_rejected(tmp_path, monkeypatch, cls, fragment):
+    page = FakePage(new_copy_text=fragment)
+    install(page, monkeypatch)
+    adapter = make_adapter(tmp_path, cls)
+
+    result = adapter.capture_latest_response("")
+
+    assert not result.ok
+    assert page.invocations == ["copy-new"]
+    reason = result.rejection_reason()
+    assert ("copied text" in reason or "completeness" in reason
+            or "code block" in reason), reason
+
+
+def test_completeness_rejects_a_truncated_final_paragraph_directly():
+    accessible = ("First paragraph with enough words.\n"
+                  "Second paragraph explains the result.\n"
+                  "Final paragraph closes the answer.")
+    truncated = ("First paragraph with enough words.\n"
+                 "Second paragraph explains the result.")
+    problem = scoping.capture_completeness_problem(truncated, accessible)
+    assert "stops before the end" in problem
+
+
+def test_completeness_rejects_a_missing_first_half_directly():
+    accessible = "alpha beta gamma delta epsilon zeta eta theta"
+    assert "does not start at the beginning" in scoping.capture_completeness_problem(
+        "epsilon zeta eta theta", accessible)
+
+
+def test_completeness_rejects_a_truncated_tail_directly():
+    accessible = "alpha beta gamma delta epsilon zeta eta theta"
+    assert "stops before the end" in scoping.capture_completeness_problem(
+        "alpha beta gamma", accessible)
+
+
+def test_completeness_accepts_markdown_and_a_duplicated_code_body():
+    accessible = ("Final report: build passed.\nprint('hello')")
+    copied = ("**Final report:** build passed.\n```python\nprint('hello')\n```")
+    assert scoping.capture_completeness_problem(copied, accessible) == ""
+
+
+def test_completeness_fails_closed_without_accessible_text():
+    problem = scoping.capture_completeness_problem("some complete looking text", "")
+    assert "cannot be proven" in problem
+
+
+def test_completeness_keeps_persian_and_english_text_exactly():
+    copied = "گزارش نهایی: همه تست‌ها موفق بودند. Final report: all tests passed."
+    assert scoping.capture_completeness_problem(copied, copied) == ""
+    assert copied == "گزارش نهایی: همه تست‌ها موفق بودند. Final report: all tests passed."
+
+
+@ADAPTERS
+def test_mixed_persian_english_response_is_preserved_exactly(tmp_path, monkeypatch, cls):
+    page = FakePage(new_text=MIXED_TEXT)
+    install(page, monkeypatch)
+    adapter = make_adapter(tmp_path, cls)
+
+    result = adapter.capture_latest_response("")
+
+    assert result.ok, result.rejection_reason()
+    assert result.text == MIXED_TEXT
+    assert result.sha256 == __import__("hashlib").sha256(
+        MIXED_TEXT.encode("utf-8")).hexdigest()
+    assert result.completeness == "proven"

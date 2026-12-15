@@ -16,6 +16,7 @@ capture fails and the engine stops for human intervention.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 import uuid
@@ -26,8 +27,9 @@ from ..config import get
 from ..textutil import normalize
 from ..winput import Rect
 from . import scoping
-from .base import (CAPTURE_METHOD_COPY_CONTROL, ButtonState, CaptureResult,
-                   SendResult, failed_capture, normalize_button_state)
+from .base import (CAPTURE_METHOD_COPY_CONTROL, OUTCOME_NOT_SENT, OUTCOME_UNCERTAIN,
+                   OUTCOME_VERIFIED_SENT, ButtonState, CaptureResult, SendResult,
+                   failed_capture, normalize_button_state)
 
 log = logging.getLogger("chromium")
 
@@ -287,6 +289,10 @@ class ChromiumAdapter:
         for code in scoping.code_block_texts(message.container, conversation, composer):
             if code.strip() and normalize(code) == norm_text:
                 return "the capture is only a code block, not the whole message"
+        if get(self.cfg, "behavior.verify_capture_completeness", True):
+            accessible = scoping.message_primary_text(message.container, conversation,
+                                                      composer)
+            return scoping.capture_completeness_problem(text, accessible)
         return ""
 
     def capture_latest_response(self, anchor: str = "") -> CaptureResult:
@@ -368,12 +374,15 @@ class ChromiumAdapter:
         if invalid:
             return failed_capture(self.name, invalid)
 
+        accessible = scoping.message_primary_text(
+            still.container, self._conversation_region(), self._composer_region())
         log.info("%s captured %s chars via the hovered message Copy control (identity %s)",
                  self.name, len(text), identity[:12])
         return CaptureResult(text=text, source_app=self.name, message_identity=identity,
                              capture_method=CAPTURE_METHOD_COPY_CONTROL,
                              source_element_description=description,
-                             verified=True)
+                             verified=True, completeness="proven",
+                             accessible_char_count=len(accessible))
 
     # --------------------------------------------------------------- receipt
     def composer_text(self) -> str:
@@ -403,63 +412,220 @@ class ChromiumAdapter:
             return False
 
     # ------------------------------------------------------------------ send
+    # ------------------------------------------------------ composer prepare
+    def _composer_edit_node(self) -> Optional[scoping.Node]:
+        """The largest edit control whose centre is inside the composer region."""
+        tree = self._tree(fresh=True)
+        if tree is None:
+            return None
+        nodes = uia.edit_nodes(tree, self._composer_region())
+        if not nodes:
+            return None
+        node = max(nodes, key=lambda n: n.rect.width * n.rect.height)
+        if node.rect.width < 40 or node.rect.height < 10:
+            return None
+        return node
+
+    @staticmethod
+    def _keyboard_focus(node: scoping.Node) -> Optional[bool]:
+        """True/False from the control itself, or None when it cannot be read."""
+        control = node.control
+        if control is None:
+            return None
+        try:
+            return bool(control.HasKeyboardFocus)
+        except Exception:
+            pass
+        try:
+            # UIA_HasKeyboardFocusPropertyId
+            return bool(control.GetCurrentPropertyValue(30001))
+        except Exception:
+            return None
+
+    def _focus_and_verify(self, node: scoping.Node) -> Optional[bool]:
+        """Ask the composer edit control for focus; return its reported state."""
+        control = node.control
+        if control is not None:
+            try:
+                control.SetFocus()
+            except Exception as exc:
+                log.debug("%s composer SetFocus failed: %s", self.name, exc)
+        state = self._keyboard_focus(node)
+        if state is True:
+            return True
+        region = self._composer_region()
+        cx = (node.rect.left + node.rect.right) // 2
+        cy = (node.rect.top + node.rect.bottom) // 2
+        if region is not None and not region.contains(cx, cy):
+            log.warning("%s composer edit control is outside the composer region", self.name)
+            return False
+        # A click only places the caret; it never proves ownership by itself.
+        winput.click(cx, cy, settle=0.15)
+        return self._keyboard_focus(node)
+
+    def _composer_focus(self, timeout: float = 1.5) -> tuple[Optional[scoping.Node], bool, str]:
+        """Return (composer edit node, focus proven, failure reason)."""
+        deadline = time.time() + max(0.0, timeout)
+        reason = "the message composer was not found in the accessibility tree"
+        while True:
+            node = self._composer_edit_node()
+            if node is not None:
+                state = self._focus_and_verify(node)
+                if state is True:
+                    return node, True, ""
+                if state is None:
+                    # Focus cannot be read; the caller must prove the ownership
+                    # by the pasted text before Enter is allowed.
+                    return node, False, "the composer focus state cannot be read"
+                reason = "the message composer did not take the keyboard focus"
+            if time.time() >= deadline:
+                return None, False, reason
+            time.sleep(0.1)
+
+    def _prepare_composer(self, text: str) -> tuple[bool, str, bool]:
+        """Focus the composer, replace its text and confirm the payload.
+
+        Returns (prepared, reason, composer_confirmed).  Nothing is submitted.
+        """
+        node, proven, reason = self._composer_focus(
+            float(get(self.cfg, "timeouts.composer_focus_timeout_s", 1.5)))
+        if node is None:
+            return False, reason, False
+        c_rect = self._composer_region()
+        before = vision.grab(c_rect) if c_rect else None
+
+        # Composer-scoped replacement only, after the composer owns the focus.
+        winput.select_all_and_delete(settle=0.2)
+        clipboard.set_text(text)
+        winput.paste(settle=0.5)
+        time.sleep(0.35)
+
+        uia.invalidate_cache(self.window.hwnd)
+        visible = self.composer_text()
+        if visible.strip():
+            if normalize(text)[:80] not in normalize(visible):
+                return False, "the composer does not contain the intended message", False
+            return True, "", True
+
+        # No readable composer text: a pixel change is only accepted when the
+        # focus itself was proven and the text is not confirmed.  The engine
+        # still needs the receipt after Enter.
+        after = vision.grab(c_rect) if c_rect else None
+        if not proven:
+            return False, ("the composer text could not be read and its focus was not "
+                           "proven; nothing was submitted"), False
+        confirmed = bool(before is not None and after is not None
+                         and vision.diff_ratio(before, after) > 0.01)
+        if not confirmed:
+            return False, "the pasted text is not visible in the composer", False
+        return True, "", False
+
+    def _receipt_within(self, text: str, timeout: float) -> bool:
+        """Observe the conversation for the receipt; never resubmits."""
+        deadline = time.time() + max(0.0, timeout)
+        while True:
+            if self.receipt_present(text):
+                return True
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                return False
+            time.sleep(min(1.2, max(0.05, remaining)))
+
+    # ------------------------------------------------------ uncertain guard
+    def _uncertain_sends(self) -> set[str]:
+        store = getattr(self, "_uncertain_send_digests", None)
+        if store is None:
+            store = set()
+            self._uncertain_send_digests = store
+        return store
+
+    def clear_uncertain_sends(self) -> None:
+        """Called after a human resolved the transfer in the intervention panel."""
+        self._uncertain_sends().clear()
+
     def send_message(self, text: str) -> SendResult:
-        """Paste, verify the composer, send, then verify the receipt."""
+        """Prepare the composer safely, submit once, then verify the receipt.
+
+        Irreversible-send boundary: every retry happens *before* Enter.  After
+        Enter this method may observe and verify, but it never presses Enter or
+        pastes the same payload again.  A missing receipt is UNCERTAIN, not a
+        failure to send.
+        """
         if not text:
-            return SendResult(False, False, "empty message refused")
+            return SendResult(False, False, "empty message refused",
+                              outcome=OUTCOME_NOT_SENT)
         if not self._require():
-            return SendResult(False, False, f"{self.name} window is not available")
+            return SendResult(False, False, f"{self.name} window is not available",
+                              outcome=OUTCOME_NOT_SENT)
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if digest in self._uncertain_sends():
+            return SendResult(
+                False, False,
+                "an earlier submission of this exact message is unconfirmed; "
+                "inspect the destination and resolve the transfer before any resend",
+                send_attempted=True, enter_attempted=True,
+                outcome=OUTCOME_UNCERTAIN)
+
         self.focus()
         restore = bool(get(self.cfg, "behavior.restore_clipboard", True))
-        retries = int(get(self.cfg, "timeouts.send_retries", 2))
+        prepare_retries = int(get(self.cfg, "timeouts.send_retries", 2))
         verify_timeout = float(get(self.cfg, "timeouts.verify_timeout_s", 20))
         saved = clipboard.snapshot()
         last = "not attempted"
+        confirmed = False
+        attempt = 0
         try:
-            for attempt in range(retries + 1):
+            prepared = False
+            for attempt in range(prepare_retries + 1):
                 try:
-                    cx, cy = self.composer_point()
-                    winput.click(cx, cy, settle=0.25)
-                    winput.select_all_and_delete(settle=0.2)
-                    c_rect = self._composer_region()
-                    before = vision.grab(c_rect) if c_rect else None
-
-                    clipboard.set_text(text)
-                    winput.paste(settle=0.5)
-                    time.sleep(0.35)
-
-                    uia.invalidate_cache(self.window.hwnd)
-                    visible = self.composer_text()
-                    if visible.strip():
-                        if normalize(text)[:80] not in normalize(visible):
-                            last = "the composer does not contain the intended message"
-                            log.warning("%s composer mismatch (attempt %s)", self.name, attempt + 1)
-                            continue
-                        confirmed = True
-                    else:
-                        after = vision.grab(c_rect) if c_rect else None
-                        confirmed = bool(before is not None and after is not None
-                                         and vision.diff_ratio(before, after) > 0.01)
-                        if not confirmed:
-                            last = "the pasted text is not visible in the composer"
-                            log.warning("%s paste check failed (attempt %s)", self.name, attempt + 1)
-                            continue
-
-                    winput.press_enter(settle=0.6)
-                    deadline = time.time() + verify_timeout
-                    while time.time() < deadline:
-                        time.sleep(1.2)
-                        if self.receipt_present(text):
-                            return SendResult(True, True, f"message committed in {self.name}",
-                                              attempt, composer_confirmed=confirmed)
-                    last = f"the message was not found in the {self.name} conversation"
-                    log.warning("%s receipt check failed (attempt %s)", self.name, attempt + 1)
+                    prepared, last, confirmed = self._prepare_composer(text)
                 except clipboard.ClipboardError as exc:
-                    last = f"clipboard error: {exc}"
+                    prepared, last = False, f"clipboard error: {exc}"
                 except Exception as exc:
-                    last = f"{type(exc).__name__}: {exc}"
-                    log.exception("%s send failed", self.name)
-            return SendResult(False, False, last, retries)
+                    prepared, last = False, f"{type(exc).__name__}: {exc}"
+                    log.exception("%s send preparation failed", self.name)
+                if prepared:
+                    break
+                log.warning("%s send preparation %s failed: %s",
+                            self.name, attempt + 1, last)
+            if not prepared:
+                return SendResult(False, False, last, attempt,
+                                  outcome=OUTCOME_NOT_SENT)
+
+            # ---- irreversible boundary: from here the payload may be live ----
+            try:
+                winput.press_enter(settle=0.6)
+            except Exception as exc:
+                self._uncertain_sends().add(digest)
+                log.error("%s Enter call failed after it may have been accepted: %s",
+                          self.name, exc)
+                return SendResult(
+                    False, False,
+                    f"Enter may have been accepted, then the input call failed: {exc}",
+                    attempt, confirmed, send_attempted=True, enter_attempted=True,
+                    outcome=OUTCOME_UNCERTAIN)
+
+            try:
+                delivered = self._receipt_within(text, verify_timeout)
+            except Exception as exc:
+                delivered = False
+                last = f"receipt check failed: {type(exc).__name__}: {exc}"
+                log.exception("%s receipt check raised", self.name)
+            if delivered:
+                return SendResult(True, True, f"message committed in {self.name}",
+                                  attempt, confirmed, send_attempted=True,
+                                  enter_attempted=True, receipt_verified=True,
+                                  outcome=OUTCOME_VERIFIED_SENT)
+            self._uncertain_sends().add(digest)
+            reason = (
+                "Enter was pressed but the message was not found in the "
+                f"{self.name} conversation within {int(verify_timeout)} seconds")
+            if last and last != "not attempted":
+                reason = f"{reason} ({last})"
+            log.warning("%s %s", self.name, reason)
+            return SendResult(False, False, reason, attempt, confirmed,
+                              send_attempted=True, enter_attempted=True,
+                              outcome=OUTCOME_UNCERTAIN)
         finally:
             if restore:
                 saved.restore()

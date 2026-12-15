@@ -1,7 +1,6 @@
 """Checkpoint B: completion detection.  Unknown is never ready."""
 from __future__ import annotations
 
-import pytest
 
 from devoperator.adapters.base import ButtonState
 from devoperator.engine import IDLE, STATE_UNKNOWN, TIMEOUT

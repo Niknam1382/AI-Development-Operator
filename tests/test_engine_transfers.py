@@ -1,7 +1,6 @@
 """Engine transfer paths: guarded delivery and the capacity fallback."""
 from __future__ import annotations
 
-import pytest
 
 from devoperator.adapters.base import CaptureResult
 from devoperator.statemachine import State

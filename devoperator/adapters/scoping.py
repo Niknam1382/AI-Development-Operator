@@ -254,6 +254,33 @@ def code_block_texts(container: Node, conversation_region: Optional[Rect] = None
     return out
 
 
+def message_primary_text(container: Node, conversation_region: Optional[Rect] = None,
+                         composer_region: Optional[Rect] = None) -> str:
+    """Body text of a message without nested code-block copies.
+
+    A code block is usually exposed twice: inside the message text and again as
+    its own node.  The copy is the whole message, so the duplicate node must not
+    make the comparison report a missing tail.  When only code nodes exist the
+    full body text is returned.
+    """
+    duplicate: set[int] = set()
+    for node in container.walk():
+        if node is container:
+            continue
+        label = label_lower(node)
+        if not any(word in label for word in ("code block", "snippet", "math block",
+                                              "```")):
+            continue
+        for sub in node.walk():
+            if sub is not node:
+                duplicate.add(id(sub))
+    nodes = [n for n in body_text_nodes(container, conversation_region, composer_region)
+             if id(n) not in duplicate]
+    if not nodes:
+        nodes = body_text_nodes(container, conversation_region, composer_region)
+    return "\n".join(node.name for node in nodes)
+
+
 def collect_messages(root: Node, conversation_region: Optional[Rect] = None,
                      composer_region: Optional[Rect] = None) -> list[Message]:
     """All role-marked message containers (assistant and user) in tree order.
@@ -441,6 +468,66 @@ def newest_message_text(root: Node, conversation_region: Optional[Rect] = None) 
     if message is None:
         return ""
     return message_body_text(message.container, conversation_region)
+
+
+# Markdown markup that UIA usually omits and a Copy control usually keeps.  It
+# is removed for the comparison only; the captured text is never changed.
+_MARKUP_CHARS = "*_`#>|"
+
+
+def _content_tokens(text: str) -> list[str]:
+    """Comparison tokens: fence lines removed, markup trimmed, characters kept."""
+    lines = [line for line in (text or "").splitlines()
+             if not line.strip().startswith("```")]
+    tokens = []
+    for token in " ".join(lines).split():
+        cleaned = token.strip(_MARKUP_CHARS)
+        if cleaned:
+            tokens.append(cleaned)
+    return tokens
+
+
+def capture_completeness_problem(copied: str, accessible: str) -> str:
+    """Return '' only when `copied` is provably the whole accessible message.
+
+    The comparison is on whitespace-separated tokens so Markdown fences and
+    duplicated code bodies do not fake a difference.  Characters are not
+    normalised: the caller stores the copied text exactly.
+
+    Empty or unreadable accessible text means completeness cannot be proven, so
+    the capture is refused.
+    """
+    if not (copied or "").strip():
+        return "the captured text is empty"
+    if not (accessible or "").strip():
+        return ("the message body is not exposed in the accessibility tree, so the "
+                "completeness of the copied text cannot be proven")
+    copied_tokens = _content_tokens(copied)
+    body_tokens = _content_tokens(accessible)
+    if not copied_tokens:
+        return "the captured text has no readable content"
+    if not body_tokens:
+        return ("the message body has no readable text, so completeness cannot be "
+                "proven")
+    if copied_tokens == body_tokens:
+        return ""
+    if copied_tokens[0] != body_tokens[0]:
+        return "the copied text does not start at the beginning of the message"
+    if copied_tokens[-1] != body_tokens[-1]:
+        return "the copied text stops before the end of the message"
+    index = 0
+    for token in body_tokens:
+        if index < len(copied_tokens) and copied_tokens[index] == token:
+            index += 1
+        elif token in copied_tokens:
+            # A repeated accessible token (code block, toolbar text) that the
+            # copied message already contains.
+            continue
+        else:
+            return "the copied text does not match the message body"
+    if index != len(copied_tokens):
+        return "the copied text does not match the message body"
+    return ""
 
 
 def looks_like_page_transcript(text: str) -> bool:

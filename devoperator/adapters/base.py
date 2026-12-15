@@ -11,11 +11,18 @@ Version 1.1 changes:
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
 
 from ..winput import Rect, WindowInfo
+
+# Closed set of send outcomes.  A send is not "failed" just because no proof of
+# delivery was found: after Enter the destination may already hold the message.
+OUTCOME_NOT_SENT = "not_sent"
+OUTCOME_VERIFIED_SENT = "verified_sent"
+OUTCOME_UNCERTAIN = "uncertain_after_submission"
+SEND_OUTCOMES = (OUTCOME_NOT_SENT, OUTCOME_VERIFIED_SENT, OUTCOME_UNCERTAIN)
 
 
 class ButtonState:
@@ -61,6 +68,10 @@ class CaptureResult:
     verified: bool = False
     failure_reason: str = ""
     char_count: int = 0
+    # "proven" only when the copied text was compared with the accessible body
+    # of this exact message.  An empty value means completeness was not proven.
+    completeness: str = ""
+    accessible_char_count: int = 0
 
     def __post_init__(self) -> None:
         if not self.captured_at:
@@ -120,11 +131,48 @@ class AppDetection:
 
 @dataclass
 class SendResult:
+    """Outcome of one delivery attempt.
+
+    ``ok`` and ``verified`` keep their v1.1 meaning, but they are not enough to
+    decide whether the message left the operator.  ``outcome`` is authoritative:
+
+    * NOT_SENT - proven that nothing was submitted;
+    * VERIFIED_SENT - a receipt was found in the destination conversation;
+    * UNCERTAIN_AFTER_SUBMISSION - Enter was pressed and no receipt was proven.
+    """
+
     ok: bool
     verified: bool
     detail: str = ""
     retries: int = 0
     composer_confirmed: bool = False
+    send_attempted: bool = False
+    enter_attempted: bool = False
+    receipt_verified: bool = False
+    outcome: str = ""
+
+    def __post_init__(self) -> None:
+        if self.outcome:
+            return
+        if self.ok and self.verified:
+            self.outcome = OUTCOME_VERIFIED_SENT
+            self.receipt_verified = True
+            self.send_attempted = True
+            self.enter_attempted = True
+        elif self.enter_attempted or self.send_attempted or self.ok:
+            # Accepted without a receipt, or submitted and unverified: the
+            # destination may hold the message, so it is never "not sent".
+            self.outcome = OUTCOME_UNCERTAIN
+        else:
+            self.outcome = OUTCOME_NOT_SENT
+
+    @property
+    def uncertain(self) -> bool:
+        return self.outcome == OUTCOME_UNCERTAIN
+
+    @property
+    def definitely_not_sent(self) -> bool:
+        return self.outcome == OUTCOME_NOT_SENT
 
 
 class BaseAdapter:

@@ -59,6 +59,8 @@ DEFAULTS: dict[str, Any] = {
         "window_wait_s": 30.0,
         "capacity_check": True,
         "hover_toolbar_timeout_s": 2.0,
+        "composer_focus_timeout_s": 1.5,
+        "think_verify_timeout_s": 3.0,
     },
     "bootstrap": {
         "initial_freebuff_prompt": "",
@@ -75,6 +77,9 @@ DEFAULTS: dict[str, Any] = {
         "hover_reset_delay_s": 0.12,
         "scroll_to_bottom_max_steps": 12,
         "scroll_step_clicks": 6,
+        "verify_capture_completeness": True,
+        "require_composer_focus": True,
+        "verify_continuation_context": True,
         "language": "fa",
     },
 }

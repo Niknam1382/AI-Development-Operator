@@ -7,7 +7,7 @@ stop_time), and the planned stop is always the same day's stop_time.
 """
 from __future__ import annotations
 
-from datetime import datetime, time as dtime, timedelta
+from datetime import datetime, time as dtime
 from typing import Callable, Optional
 
 

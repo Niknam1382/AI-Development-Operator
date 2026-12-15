@@ -8,7 +8,7 @@ import ctypes
 import ctypes.wintypes as wt
 import time
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from typing import Optional
 
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32

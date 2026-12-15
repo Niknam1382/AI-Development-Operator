@@ -21,8 +21,8 @@ from datetime import datetime
 from typing import Callable, Optional
 
 from . import vision
-from .adapters.base import (ButtonState, CaptureResult, failed_capture,
-                            normalize_button_state)
+from .adapters.base import (OUTCOME_NOT_SENT, ButtonState, CaptureResult,
+                            failed_capture, normalize_button_state)
 from .adapters.chatgpt import ChatGptAdapter
 from .adapters.freebuff import FreebuffAdapter
 from .config import get
@@ -856,13 +856,15 @@ class OperatorEngine:
             return
 
         detail = getattr(result, "detail", "no result") if result else "exception during send"
-        # An explicit negative result means nothing was sent; an exception or a
-        # send without a receipt means the destination is uncertain.
-        definite_no_send = result is not None and not result.ok
+        outcome = getattr(result, "outcome", "") if result else ""
+        # Only a proven pre-Enter outcome may ever be reported as "not sent".
+        # An exception, or any result whose Enter was attempted, is uncertain.
+        definite_no_send = outcome == OUTCOME_NOT_SENT
         status = "failed_before_send" if definite_no_send else SENT_UNCONFIRMED
+        note = detail if not outcome else f"{detail} [{outcome}]"
         self.storage.set_transfer_status(transfer_id, status,
                                          retries=getattr(result, "retries", 0),
-                                         note=detail)
+                                         note=note)
         self.sm.force(State.HUMAN_INTERVENTION)
         if definite_no_send:
             tlog.error("transfer not sent: %s -> %s : %s", source, target, detail)
@@ -895,8 +897,18 @@ class OperatorEngine:
         if get(self.cfg, "behavior.use_special_continuation", True):
             continued = self.chatgpt.start_special_continuation()
             if continued:
-                log.info("Special continuation produced a new conversation")
+                log.info("Special continuation produced a verified new conversation")
         if not continued:
+            attempted = bool(getattr(self.chatgpt, "continuation_was_attempted",
+                                     lambda: False)())
+            if attempted:
+                # The control was clicked once.  Do not create a second chat by
+                # a blind fallback; keep the report and ask the human.
+                self._fail_human(
+                    "The special continuation was activated but its context could not "
+                    "be verified. The Freebuff report is preserved and nothing was sent. "
+                    "Inspect the new ChatGPT chat, then press Resume or use New Chat by hand.")
+                return False
             log.warning("Falling back to the ordinary New Chat control")
             if not self.chatgpt.open_new_chat():
                 self._fail_human("The ChatGPT conversation is full and no new chat could be "
@@ -977,6 +989,13 @@ class OperatorEngine:
         else:
             ok = self.storage.resolve_transfer_as_not_delivered(transfer_id, actor=actor, note=note)
         if ok:
+            for adapter in (self.freebuff, self.chatgpt):
+                clear = getattr(adapter, "clear_uncertain_sends", None)
+                if callable(clear):
+                    try:
+                        clear()
+                    except Exception:
+                        pass
             self._set(intervention="", last_error="",
                       unresolved=len(self.storage.unconfirmed_transfers()))
             if self.sm.state is State.HUMAN_INTERVENTION:

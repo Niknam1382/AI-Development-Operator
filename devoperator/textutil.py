@@ -3,7 +3,7 @@ allowance detection. No UI calls here, so every function is unit testable.
 """
 from __future__ import annotations
 import re
-from typing import Iterable, Optional, Tuple
+from typing import Optional, Tuple
 
 _WS = re.compile(r"\s+")
 
