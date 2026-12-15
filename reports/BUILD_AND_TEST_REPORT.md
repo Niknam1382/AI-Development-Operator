@@ -9,7 +9,7 @@ and tested.
 - Windows 10/11, Python 3.12.0 (paths and shell: Git Bash)
 - PyQt6 6.11.0, uiautomation 2.0.29, pyperclip 1.11.0, Pillow 11.3.0,
   pytest 8.4.2
-- Project: `C:\Users\nik0228\Desktop\AI-Development-Operator`
+- Project: `<PROJECT_ROOT>`
 - Source baseline: `snapshots/source_baseline_20261215_005851.zip`
   with `snapshots/SOURCE_HASHES_BASELINE.txt`
 

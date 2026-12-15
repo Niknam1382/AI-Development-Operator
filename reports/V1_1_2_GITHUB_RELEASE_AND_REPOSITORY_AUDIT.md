@@ -10,7 +10,7 @@ autonomous cycle was started.
 
 ## 1. Verified local source path
 
-`C:\Users\nik0228\Desktop\AI-Development-Operator`
+`<PROJECT_ROOT>`
 
 The folder is a Git clone of the target repository. It contains the corrected
 V1.1.2 implementation, the hover-scoped copy code, the no-automatic-resend

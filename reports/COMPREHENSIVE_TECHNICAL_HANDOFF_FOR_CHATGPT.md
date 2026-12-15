@@ -3,7 +3,7 @@
 Audit type: read-only forensic engineering review
 Audit date: 2026-12-14
 Auditor: Freebuff (Buff), independent of the build session
-Project under audit: `C:\Users\nik0228\Desktop\AI-Development-Operator`
+Project under audit: `<PROJECT_ROOT>`
 Version: `devoperator.__version__ = "1.0.0"`
 Actions taken during the audit: file listing, source reading, `pytest --collect-only`, `grep`, one read-only SQLite `COUNT(*)` query, inspection of one existing GUI screenshot. No message was sent to Freebuff or ChatGPT, no operator run was started, no clipboard transfer between the two applications was made, no code was changed, no file was created except this report.
 
@@ -31,7 +31,7 @@ Verdict: **NOT READY — ARCHITECTURAL OR SAFETY DEFECTS.** The machine is not i
 
 | Item | Value |
 | --- | --- |
-| Absolute path | `C:\Users\nik0228\Desktop\AI-Development-Operator` |
+| Absolute path | `<PROJECT_ROOT>` |
 | Python package | `devoperator` (renamed from `operator` to avoid the stdlib clash) |
 | Version string | `1.0.0` (`devoperator/__init__.py:2`) |
 | Python | 3.12.0 (`%LOCALAPPDATA%\Programs\Python\Python312\python.exe`) |
